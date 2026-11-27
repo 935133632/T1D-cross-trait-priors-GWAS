@@ -1,0 +1,11 @@
+data/
+work/
+results/
+resources/
+logs/
+*.log
+*.tsv.gz
+*.parquet
+__pycache__/
+.Rhistory
+.env
