@@ -1,4 +1,4 @@
-## T1D + 10 个辅助性状的联合 LDSC：rg 矩阵与跨性状截距矩阵（多任务模型的性状编码 / 样本重叠校正）
+## Joint LDSC of T1D and the auxiliary traits: rg matrix and cross-trait intercept matrix (trait encoding and sample-overlap terms for the priors)
 source("scripts/00_config.R")
 suppressMessages(library(GenomicSEM))
 LDD <- "resources/1000G_ldscore/eur_w_ld_chr/"

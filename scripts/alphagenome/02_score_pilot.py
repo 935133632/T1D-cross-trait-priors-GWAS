@@ -1,5 +1,5 @@
-"""AlphaGenome 试点打分。API key 只从环境变量 ALPHAGENOME_API_KEY 读取，不写入任何文件。
-用法: python -I 02_score_pilot.py <pilot_variants.tsv> <out_dir> [n_max]
+"""AlphaGenome pilot scoring. The API key is read only from the environment variable ALPHAGENOME_API_KEY and is never written to disk.
+Usage: python -I 02_score_pilot.py <pilot_variants.tsv> <out_dir> [n_max]
 """
 import os, sys, json, time, urllib.request
 import pandas as pd
@@ -12,7 +12,7 @@ os.makedirs(out, exist_ok=True)
 v = pd.read_csv(inp, sep="\t", keep_default_na=False)
 if nmax: v = v.groupby("group").head(nmax)
 
-# hg38 参考碱基（UCSC 公开 API，只发送坐标），缓存
+# hg38 reference bases (public UCSC API, only coordinates are sent), cached
 ref_f = os.path.join(out, "ref_hg38.tsv")
 cache = pd.read_csv(ref_f, sep="\t").set_index("key")["ref"].to_dict() if os.path.exists(ref_f) else {}
 def ref_base(c, p):
@@ -26,7 +26,7 @@ pd.DataFrame({"key": list(cache), "ref": list(cache.values())}).to_csv(ref_f, se
 v["REF"] = refs
 v["ALT"] = [a2 if r == a1 else (a1 if r == a2 else None) for r, a1, a2 in zip(v.REF, v.A1, v.A2)]
 bad = v.ALT.isna()
-print("ref 不匹配(去掉):", int(bad.sum())); v = v[~bad].reset_index(drop=True)
+print("REF mismatch (dropped):", int(bad.sum())); v = v[~bad].reset_index(drop=True)
 
 model = dna_client.create(os.environ["ALPHAGENOME_API_KEY"])
 L = dna_client.SEQUENCE_LENGTH_1MB

@@ -1,9 +1,9 @@
-"""神经网络基线（复现核心设计，非原作者代码），与 XGBoost 用同一套输入、标签、留染色体交叉验证：
-  DeepGWAS 式：逐 SNP 的 MLP（只看本 SNP 的特征，不看邻近 SNP）
-  InsightGWAS 式：Transformer，在 128 个连续 SNP 的局部窗口内做自注意力，逐 SNP 输出
-输入：15 个辅助性状的 |Z|（缺失 -> 0 + 缺失指示）、MAF、LD score；T1D 的 Z 从不作为输入。
-标签：T1D P < 1e-4。输出 out-of-fold 先验，接同一个 cFDR 流程。
-用法: python -I 08_nn_baselines.py <mlp|tfm> [n_folds=22]
+"""Neural-network comparators (re-implementations of the core designs, not the original code), with the same inputs, labels and leave-one-chromosome-out folds as XGBoost:
+  DeepGWAS-style: per-SNP MLP (uses only the SNP's own features, not neighbouring SNPs)
+  InsightGWAS-style: transformer with self-attention over local windows of 128 consecutive SNPs, one output per SNP
+Inputs: |Z| of the 15 auxiliary traits (missing -> 0 plus a missingness indicator), MAF, LD score; the T1D Z is never an input.
+Label: T1D P < 1e-4. Outputs an out-of-fold prior that enters the same cFDR pipeline.
+Usage: python -I 08_nn_baselines.py <mlp|tfm> [n_folds=22]
 """
 import sys, os, json, time
 import numpy as np, pandas as pd, torch, torch.nn as nn
@@ -17,7 +17,7 @@ d = pd.read_csv(f"{R}/work/model/features_hm3.tsv.gz", sep="\t",
                 usecols=["SNP", "CHR", "BP", "T1D_P", "MAF", "L2"] + [f"Z_{t}" for t in AUX])
 d = d.sort_values(["CHR", "BP"]).reset_index(drop=True)
 Z = np.abs(d[[f"Z_{t}" for t in AUX]].to_numpy(np.float32)); miss = np.isnan(Z)
-Z = np.log1p(np.nan_to_num(Z))                       # 压缩极端 |Z|
+Z = np.log1p(np.nan_to_num(Z))                       # compress extreme |Z|
 X = np.column_stack([Z, miss.astype(np.float32), d.MAF.fillna(0.2).to_numpy(np.float32) * 2,
                      np.log1p(d.L2.fillna(d.L2.median()).clip(lower=0).to_numpy(np.float32)) / 5]).astype(np.float32)
 y = (d.T1D_P < 1e-4).to_numpy(np.float32)
@@ -39,7 +39,7 @@ class TFM(nn.Module):
 
 W = 128
 def windows(idx):
-    """把同一染色体内连续 SNP 切成长度 W 的窗口（不足补齐并 mask）。返回 (窗口内全局下标, mask)。"""
+    """Split consecutive SNPs within each chromosome into windows of length W (padded and masked). Returns (global indices per window, mask)."""
     out = []
     for c in np.unique(d.CHR.to_numpy()[idx]):
         ii = idx[d.CHR.to_numpy()[idx] == c]
@@ -65,7 +65,7 @@ def train_predict(tr, te):
     Mtr, Mte = windows(tr), windows(te)
     for ep in range(EPOCHS):
         net.train()
-        # 每个 epoch 随机平移窗口起点，避免 SNP 总落在窗口同一位置
+        # shift the window start randomly each epoch so a SNP does not always sit at the same window position
         sh = np.random.randint(W); Msh = windows(np.roll(tr, -sh)) if sh else Mtr
         for b in np.array_split(np.random.permutation(len(Msh)), max(1, len(Msh) // 64)):
             m = torch.from_numpy(Msh[b]); valid = m >= 0; mm = m.clamp(min=0)

@@ -1,18 +1,18 @@
-"""T1D 先验的深度模型 v2（在 v1 基础上加：LD 稀疏注意力、AlphaGenome 功能特征、T1D 任务加权）。
-v1 说明：性状交叉注意力 + 双向 Mamba-2（纯 PyTorch SSD 实现）+ spike-and-slab 似然输出。
-（v1 还没有 LD 稀疏注意力；LD 只通过 LD score 与 SNP 间距输入。）
+"""Deep T1D prior, version 2 (adds to v1: LD-sparse attention, AlphaGenome functional features, T1D task weighting). Named PleioMambaGWAS in the manuscript.
+v1: trait cross-attention + bidirectional Mamba-2 (pure PyTorch SSD implementation) + spike-and-slab likelihood output.
+(v1 had no LD-sparse attention; LD entered only through the LD score and the distance between SNPs.)
 
-每个 SNP 在目标性状 t 下：
-  性状 token j（15 个辅助性状，j≠t 且有数据）：[log1p|Z_j|, rg(t,j), 截距(t,j)] + 性状身份嵌入
-  查询向量 = MLP(目标与各性状的 rg 向量, 截距向量)   -> 交叉注意力汇总成 SNP 表示
-  + MAF、LD score、与上一个 SNP 的距离
-基因组方向：按物理位置排序，双向 Mamba-2 若干层（看到整段上下文）
-输出：π_i（非零效应概率）、σ²_i（效应方差），以目标 Z 的 spike-and-slab 混合似然训练：
-  z_i ~ (1-π_i) N(0, c_t) + π_i N(0, c_t + σ²_i·s_t)   （c_t = 目标的 LDSC 截距，s_t 为可学习的性状尺度）
-目标性状的 Z 永远不进输入。用作先验的分数 = π_i·σ²_i（期望额外 χ²）。
-设置：ZS = 只用 15 个辅助性状当目标训练（不碰 T1D）；MT = 辅助 + T1D。
-交叉验证：染色体分组 K 折（与 XGBoost 消融一致；K=22 即留一染色体）。
-用法: python -I 12_mamba_prior.py [--folds 6] [--setting ZS,MT] [--epochs 8] [--maxfold N] [--tag _v1]
+For each SNP and target trait t:
+  trait token j (15 auxiliary traits, j != t, with data): [log1p|Z_j|, rg(t,j), intercept(t,j)] + trait identity embedding
+  query = MLP(rg vector and intercept vector between the target and each trait) -> cross-attention pooled into a SNP representation
+  + MAF, LD score, distance to the previous SNP
+Along the genome: SNPs sorted by position, several bidirectional Mamba-2 layers (whole-segment context)
+Output: pi_i (probability of a non-zero effect) and sigma2_i (effect variance), trained on the spike-and-slab mixture likelihood of the target Z:
+  z_i ~ (1-pi_i) N(0, c_t) + pi_i N(0, c_t + sigma2_i * s_t)   (c_t = target LDSC intercept, s_t = learnable trait scale)
+The target trait's Z is never an input. Prior score = pi_i * sigma2_i (expected extra chi2).
+Settings: ZS = trained with the 15 auxiliary traits as targets only (no T1D); MT = auxiliary + T1D.
+Cross-validation: K chromosome-group folds (as in the XGBoost ablations; K = 22 is leave one chromosome out).
+Usage: python -I 13_mamba_v2.py [--folds 6] [--setting ZS,MT] [--epochs 8] [--maxfold N] [--tag _v2]
 """
 import argparse, json, math, time, os
 import numpy as np, pandas as pd, torch, torch.nn as nn, torch.nn.functional as F
@@ -33,14 +33,14 @@ R = "."
 AUX = ["HT_2026", "HT_Sakaue", "RA", "SLE", "CEL", "VIT", "IBD", "PSO", "MS", "ACNE", "PSC", "SSC", "PBC", "JIA", "GRAVES"]
 TRAITS = AUX + ["T1D"]; J = len(AUX)
 
-# ---------------- 数据 ----------------
+# ---------------- Data ----------------
 d = pd.read_csv(f"{R}/work/model/features_hm3.tsv.gz", sep="\t",
                 usecols=["SNP", "CHR", "BP", "T1D_Z", "T1D_P", "MAF", "L2"] + [f"Z_{t}" for t in AUX])
 d = d.sort_values(["CHR", "BP"]).reset_index(drop=True)
 rg = pd.read_csv(f"{R}/results/ldsc/rg_matrix.tsv", sep="\t", index_col=0)
 it = pd.read_csv(f"{R}/results/ldsc/intercept_matrix.tsv", sep="\t", index_col=0)
 Zall = np.column_stack([d[f"Z_{t}"].to_numpy() for t in AUX] + [d.T1D_Z.to_numpy()]).astype(np.float32)  # N x 16
-A = torch.tensor(np.log1p(np.abs(np.nan_to_num(Zall[:, :J]))), device=dev)          # 输入 |Z|
+A = torch.tensor(np.log1p(np.abs(np.nan_to_num(Zall[:, :J]))), device=dev)          # input |Z|
 MISS = torch.tensor(np.isnan(Zall[:, :J]), device=dev)
 ZT = torch.tensor(np.nan_to_num(Zall), device=dev); ZOK = torch.tensor(~np.isnan(Zall), device=dev)
 gap = np.diff(d.BP.to_numpy(), prepend=0).astype(np.float32); gap[np.r_[True, d.CHR.to_numpy()[1:] != d.CHR.to_numpy()[:-1]]] = 0
@@ -48,7 +48,7 @@ BASE = torch.tensor(np.column_stack([d.MAF.fillna(0.2) * 2, np.log1p(d.L2.fillna
                                      np.log1p(np.clip(gap, 0, None)) / 12]).astype(np.float32), device=dev)
 RG = torch.tensor(np.array([[0.0 if s == t else rg.loc[t, s] for s in AUX] for t in TRAITS], np.float32), device=dev)   # 16 x 15
 IT = torch.tensor(np.array([[0.0 if s == t else it.loc[t, s] for s in AUX] for t in TRAITS], np.float32), device=dev)
-CT = torch.tensor([max(it.loc[t, t], 1.0) for t in TRAITS], device=dev)               # 各目标的 LDSC 截距
+CT = torch.tensor([max(it.loc[t, t], 1.0) for t in TRAITS], device=dev)               # LDSC intercept of each target
 if a.ag:
     import glob
     ag = pd.concat([pd.read_parquet(f) for f in glob.glob(f"{R}/work/alphagenome/bulk/feat_*.parquet")]).drop_duplicates("SNP")
@@ -56,8 +56,8 @@ if a.ag:
     agm = d[["SNP"]].merge(ag, on="SNP", how="left")[agc].to_numpy(np.float32)
     has = ~np.isnan(agm).all(1); agm = np.nan_to_num(agm)
     BASE = torch.cat([BASE, torch.tensor(np.column_stack([agm, has]).astype(np.float32), device=dev)], 1)
-    print("AlphaGenome 特征:", len(agc), "| 有打分的 SNP:", int(has.sum()), flush=True)
-    ## 选点泄漏修正（同 03_xgb_multitask.py）：以辅助性状 t 为目标时，只保留不靠 t 也会被选中的 SNP 的 AG 特征
+    print("AlphaGenome features:", len(agc), "| SNPs with scores:", int(has.sum()), flush=True)
+    ## Selection-leakage fix (as in 03_xgb_multitask.py): with auxiliary trait t as target, keep AG features only for SNPs selected without t
     SEL = ["HT_2026", "HT_Sakaue", "RA", "SLE", "CEL", "VIT", "IBD", "PSO", "MS", "PSC", "SSC", "PBC", "JIA", "GRAVES"]
     rnd = d.SNP.isin(pd.read_csv(f"{R}/work/alphagenome/bulk/selected_snps.tsv", sep="	").query("set == 'random'").SNP).to_numpy()
     zs = np.nan_to_num(np.abs(np.column_stack([Zall[:, AUX.index(t)] for t in SEL])), nan=0.0)
@@ -75,13 +75,13 @@ if a.ld:
         e = pd.DataFrame({"i": np.r_[i, j], "j": np.r_[j, i], "r2": np.r_[r2, r2]}).sort_values(["i", "r2"], ascending=[True, False])
         e["k"] = e.groupby("i").cumcount(); e = e[e.k < a.K]
         NB[e.i, e.k] = e.j; NR[e.i, e.k] = e.r2
-    print("LD 邻居：平均每个 SNP", round(float((NB >= 0).sum(1).mean()), 1), flush=True)
+    print("LD neighbours: mean per SNP", round(float((NB >= 0).sum(1).mean()), 1), flush=True)
 NB_t = torch.tensor(NB, device=dev); NR_t = torch.tensor(NR, device=dev)
 chr_idx = {c: np.where(d.CHR.to_numpy() == c)[0] for c in range(1, 23)}
 y_t1d = (d.T1D_P < 1e-4).to_numpy()
 print("SNPs", len(d), "| device", dev, flush=True)
 
-# ---------------- Mamba-2（SSD，纯 PyTorch，参考 Dao & Gu 2024 的 ssd_minimal） ----------------
+# ---------------- Mamba-2 (SSD, pure PyTorch, after ssd_minimal of Dao & Gu 2024) ----------------
 def segsum(x):
     T = x.size(-1); x = x[..., None].expand(*x.shape, T)
     m = torch.tril(torch.ones(T, T, device=x.device, dtype=torch.bool), -1)
@@ -90,7 +90,7 @@ def segsum(x):
     return s.masked_fill(~m0, -torch.inf)
 
 def ssd(X, Aa, B, C, bl=64):
-    """X: (b,L,h,p) A: (b,L,h) B,C: (b,L,h,n)；L 需为 bl 的整数倍"""
+    """X: (b,L,h,p) A: (b,L,h) B,C: (b,L,h,n); L must be a multiple of bl"""
     b, L, h, p = X.shape; c = L // bl
     X, B, C = X.view(b, c, bl, h, p), B.view(b, c, bl, h, -1), C.view(b, c, bl, h, -1)
     Aa = Aa.view(b, c, bl, h).permute(0, 3, 1, 2)                       # b h c l
@@ -130,11 +130,11 @@ class BiBlock(nn.Module):
         h = s.n(x); return x + s.f(h) + s.b(h.flip(1)).flip(1)
 
 class LDAttn(nn.Module):
-    """每个 SNP 只关注与它 r2>0.1 的 top-K 个 SNP（1000G EUR），r2 作为注意力偏置。"""
+    """Each SNP attends only to its top-K SNPs with r2 > 0.1 (1000G EUR), with r2 as an attention bias."""
     def __init__(s, d):
         super().__init__(); s.n = nn.LayerNorm(d); s.q, s.k, s.v = nn.Linear(d, d), nn.Linear(d, d), nn.Linear(d, d)
         s.wr = nn.Parameter(torch.tensor(2.0)); s.o = nn.Linear(d, d)
-    def forward(s, x, nb, nr, nv):                                         # nb: b L K 段内下标, nv: 有效
+    def forward(s, x, nb, nr, nv):                                         # nb: b L K within-segment indices, nv: valid
         h = s.n(x); b, L, dd = h.shape; K = nb.shape[-1]
         kk = torch.gather(s.k(h), 1, nb.reshape(b, -1, 1).expand(-1, -1, dd)).view(b, L, K, dd)
         vv = torch.gather(s.v(h), 1, nb.reshape(b, -1, 1).expand(-1, -1, dd)).view(b, L, K, dd)
@@ -145,21 +145,21 @@ class LDAttn(nn.Module):
 class Prior(nn.Module):
     def __init__(s, d=64, layers=3):
         super().__init__()
-        s.tid = nn.Parameter(torch.randn(J, d) * 0.1)                     # 输入性状身份嵌入
+        s.tid = nn.Parameter(torch.randn(J, d) * 0.1)                     # input trait identity embedding
         s.kv = nn.Linear(3, d); s.q = nn.Sequential(nn.Linear(2 * J, d), nn.GELU(), nn.Linear(d, d))
         s.att_k, s.att_v = nn.Linear(d, d), nn.Linear(d, d)
-        s.base = nn.Linear(BASE.shape[1] + 2, d)                                       # MAF, L2, gap + 汇总(max, 加权均值)
+        s.base = nn.Linear(BASE.shape[1] + 2, d)                                       # MAF, L2, gap + aggregates (max, weighted mean)
         s.blocks = nn.ModuleList([BiBlock(d) for _ in range(layers)])
         s.lds = nn.ModuleList([LDAttn(d) for _ in range(layers)]) if a.ld else None
         s.head = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 2))
         s.scale = nn.Parameter(torch.zeros(len(TRAITS)))
-    def forward(s, a, miss, base, t, ldn=None):                                      # a,miss: b L J；t: 目标下标
+    def forward(s, a, miss, base, t, ldn=None):                                      # a, miss: b L J; t: target index
         b, L, _ = a.shape; r, c = RG[t], IT[t]                            # J
         tok = s.kv(torch.stack([a, r.expand_as(a), c.expand_as(a)], -1)) + s.tid   # b L J d
         mask = miss.clone()
         if t < J: mask[..., t] = True
         q = s.q(torch.cat([r, c]))                                         # d
-        lg = (s.att_k(tok) * q).sum(-1) / math.sqrt(q.numel()) + 3 * r.abs()   # rg 越大越受关注（可学习部分在 q 中）
+        lg = (s.att_k(tok) * q).sum(-1) / math.sqrt(q.numel()) + 3 * r.abs()   # larger rg gets more attention (learnable part in q)
         lg = lg.masked_fill(mask, -1e4); w = torch.softmax(lg, -1) * (~mask)
         h = (w[..., None] * s.att_v(tok)).sum(-2)
         am = a.masked_fill(mask, 0); ar = r.abs()
@@ -171,7 +171,7 @@ class Prior(nn.Module):
         o = s.head(x); return o[..., 0], F.softplus(o[..., 1]) * torch.exp(s.scale[t])   # logit π, σ²
 
 def nll(lp, s2, z, ok, c):
-    """spike-and-slab 混合似然：(1-π)N(0,c) + π N(0,c+σ²)"""
+    """spike-and-slab mixture likelihood: (1-pi)N(0,c) + pi N(0,c+sigma2)"""
     l0 = -0.5 * z ** 2 / c - 0.5 * torch.log(c)
     l1 = -0.5 * z ** 2 / (c + s2) - 0.5 * torch.log(c + s2)
     ll = torch.logaddexp(F.logsigmoid(-lp) + l0, F.logsigmoid(lp) + l1)
@@ -223,7 +223,7 @@ def run_fold(k, setting):
         print(f"  fold {k} {setting} ep {ep} loss {tot / n:.4f} ({time.time() - t0:.0f}s)", flush=True)
     net.eval(); pi = np.zeros(len(d)); sc = np.zeros(len(d))
     with torch.no_grad():
-        for c in te_chr:                                                   # 整条染色体一次推断
+        for c in te_chr:                                                   # whole-chromosome inference
             ic, valid, ldn = batch([chr_idx[c]], None)
             lp, s2 = net(A[ic], MISS[ic], BASE[ic], J, ldn)
             v = valid[0]; ii = ic[0][v].cpu().numpy()

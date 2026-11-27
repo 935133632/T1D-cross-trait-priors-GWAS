@@ -1,10 +1,10 @@
-"""多任务 XGBoost：每个辅助性状轮流当目标（其余性状预测它），再迁移到 T1D。
-行 = (SNP, 目标性状)。特征 = 10 个辅助性状的 |Z| 与 ±250kb 窗口 max|Z|（目标自身列遮蔽为 NaN）
-      + 目标与各输入性状的 rg、跨性状 LDSC 截距（性状编码 / 样本重叠）
-      + rg 加权汇总特征 + MAF、L2。T1D 的 Z 从不作为特征。
-设置（全部留染色体交叉验证，所有任务共用同一染色体划分）：
-  ST 单任务（只用 T1D 标签） | ZS 零样本（只用辅助性状标签） | MT 多任务（辅助 + T1D） | FT ZS 预训练后用 T1D 微调
-标签：该性状 P < 1e-4（|Z| > 3.719）。
+"""Multi-task XGBoost: each auxiliary trait in turn is the target (predicted from the other traits), then transferred to T1D.
+Rows = (SNP, target trait). Features = |Z| of the auxiliary traits and their max |Z| within +-250 kb (the target's own columns masked as NaN)
+      + rg and cross-trait LDSC intercept between the target and each input trait (trait encoding / sample overlap)
+      + rg-weighted aggregates + MAF, L2. The T1D Z is never a feature.
+Settings (all leave-one-chromosome-out, with every task split on the same chromosomes):
+  ST single-task (T1D labels only) | ZS zero-shot (auxiliary labels only) | MT multi-task (auxiliary + T1D) | FT ZS pre-training then T1D fine-tuning
+Label: P < 1e-4 for the trait (|Z| > 3.719).
 """
 import json
 import numpy as np, pandas as pd, xgboost as xgb
@@ -13,8 +13,8 @@ from sklearn.metrics import roc_auc_score, average_precision_score
 R = "."
 import os
 AUX = os.environ.get("MT_AUX", "HT_2026,HT_Sakaue,RA,SLE,CEL,VIT,IBD,PSO,MS,ACNE,PSC,SSC,PBC").split(",")
-TAG = os.environ.get("MT_TAG", "")                       # 输出文件后缀
-K = int(os.environ.get("MT_FOLDS", "22"))               # 22 = 留一染色体；<22 = 染色体分组折（快速消融用）
+TAG = os.environ.get("MT_TAG", "")                       # output file suffix
+K = int(os.environ.get("MT_FOLDS", "22"))               # 22 = leave one chromosome out; < 22 = chromosome-group folds (fast ablations)
 SETTINGS = os.environ.get("MT_SETTINGS", "ST,ZS,MT,FT").split(",")
 NROUND = int(os.environ.get("MT_NROUND", "400"))
 fold_of = {c: (c - 1) % K for c in range(1, 23)}
@@ -24,16 +24,16 @@ rg = pd.read_csv(f"{R}/results/ldsc/rg_matrix.tsv", sep="\t", index_col=0)
 it = pd.read_csv(f"{R}/results/ldsc/intercept_matrix.tsv", sep="\t", index_col=0)
 A = np.abs(d[[f"Z_{t}" for t in AUX]].to_numpy()); Wn = d[[f"W_{t}" for t in AUX]].to_numpy()
 base = d[["MAF", "L2"]].to_numpy()
-## 额外的逐 SNP 功能特征（与性状无关，或为留染色体估计）：MT_EXTRA="文件1:列前缀,文件2:列前缀"，按 SNP 合并，缺失保持 NaN
+## Extra per-SNP functional features (trait-independent or estimated leave-one-chromosome-out): MT_EXTRA="file1:column_prefix,file2:column_prefix", merged by SNP, missing values kept as NaN
 EXTRA = []
 for spec in filter(None, os.environ.get("MT_EXTRA", "").split(",")):
     f, pre = spec.split(":"); e = pd.read_csv(f, sep="	") if not f.endswith(".parquet") else pd.read_parquet(f)
     cols = [c for c in e.columns if c != "SNP" and c.startswith(pre)]
     base = np.column_stack([base, d[["SNP"]].merge(e[["SNP"] + cols], on="SNP", how="left")[cols].to_numpy(np.float32)])
     EXTRA += cols
-print("额外特征:", len(EXTRA), EXTRA[:6], flush=True)
-## AlphaGenome 选点泄漏修正：AG 只给“任一辅助性状 |Z|>3 或随机背景”的 SNP 打了分。
-## 以性状 t 为目标时，只保留“不靠 t 也会被选中”的 SNP 的 AG 特征，使 AG 是否存在与目标自身的 Z 无关。
+print("extra features:", len(EXTRA), EXTRA[:6], flush=True)
+## AlphaGenome selection-leakage fix: AlphaGenome scored only SNPs with |Z| > 3 in some auxiliary trait or in the random background.
+## With trait t as the target, AG features are kept only for SNPs that would have been selected without t, so AG availability does not depend on the target's own Z.
 AG_POS = [2 + k for k, c in enumerate(EXTRA) if c.startswith("AG_")]
 if AG_POS:
     SEL = ["HT_2026", "HT_Sakaue", "RA", "SLE", "CEL", "VIT", "IBD", "PSO", "MS", "PSC", "SSC", "PBC", "JIA", "GRAVES"]
@@ -41,17 +41,17 @@ if AG_POS:
     zs = np.abs(d[[f"Z_{t}" for t in SEL]].to_numpy()); zs = np.nan_to_num(zs, nan=0.0)
     o = np.argsort(-zs, 1); top1 = np.take_along_axis(zs, o[:, :1], 1)[:, 0]; top2 = np.take_along_axis(zs, o[:, 1:2], 1)[:, 0]
     AG_AVAIL = {t: rnd | (np.where(o[:, 0] == k, top2, top1) > 3) for k, t in enumerate(SEL)}
-    print("AG 泄漏修正：按目标遮蔽", len(AG_POS), "列", flush=True)
+    print("AG leakage fix: masking per target", len(AG_POS), "columns", flush=True)
 FEAT = [f"A_{t}" for t in AUX] + [f"W_{t}" for t in AUX] + [f"rg_{t}" for t in AUX] + [f"int_{t}" for t in AUX] \
        + ["RGW_A", "RGW_W", "MAX_A", "MAX_W", "MAF", "L2"] + EXTRA
 
 def mx(x, ar):
-    """只在与目标 |rg| >= 0.1 的输入性状上取最大值，避免大样本、无关性状主导。"""
+    """Maximum only over input traits with |rg| >= 0.1 with the target, so large unrelated traits do not dominate."""
     k = ar >= 0.1
     return np.nanmax(np.where(k, x, np.nan), 1) if k.any() else np.full(len(x), np.nan)
 
 def block(target, idx):
-    """目标性状 target 在行 idx 上的特征矩阵。"""
+    """Feature matrix for target trait `target` on rows idx."""
     a, w = A[idx].copy(), Wn[idx].copy()
     bb = base[idx].copy()
     if AG_POS and target in AG_AVAIL:
@@ -75,9 +75,9 @@ def task_rows(target, neg_frac=0.05):
     idx = np.where(keep)[0]
     wt = np.where(y[idx], 1.0, 1.0 / neg_frac)
     return dict(X=block(target, idx), y=y[idx].astype(int), w=wt, chr=np.array([fold_of[c] for c in d.CHR.to_numpy()[idx]]))
-TASKS = os.environ.get("MT_TASKS", ",".join(AUX)).split(",")   # 作训练目标的性状（默认=全部输入性状）
+TASKS = os.environ.get("MT_TASKS", ",".join(AUX)).split(",")   # traits used as training targets (default: all input traits)
 tasks = {t: task_rows(t) for t in TASKS + ["T1D"]}
-for t, v in tasks.items(): print(t, "正例:", v["y"].sum())
+for t, v in tasks.items(): print(t, "positives:", v["y"].sum())
 XT1D = block("T1D", np.arange(len(d)))
 yT1D = (d.T1D_P < 1e-4).astype(int).to_numpy()
 
@@ -87,10 +87,10 @@ def fit(names, c, nround=NROUND, init=None):
     X = np.vstack([tasks[n]["X"][tasks[n]["chr"] != c] for n in names])
     y = np.concatenate([tasks[n]["y"][tasks[n]["chr"] != c] for n in names])
     w = np.concatenate([tasks[n]["w"][tasks[n]["chr"] != c] for n in names])
-    # 每个任务的正例总权重相等，避免位点多的性状主导；负例同比缩放
+    # equal total positive weight per task so that traits with many loci do not dominate; negatives scaled accordingly
     tw = np.concatenate([np.full((tasks[n]["chr"] != c).sum(), 1.0 / max(tasks[n]["y"][tasks[n]["chr"] != c].sum(), 1)) for n in names])
     w = w * tw; w[y == 1] *= (w[y == 0].sum() / w[y == 1].sum())
-    w = w / w.mean()          # 权重均值归一为 1，否则 min_child_weight 会阻止任何分裂
+    w = w / w.mean()          # rescale weights to mean 1, otherwise min_child_weight blocks every split
     dm = xgb.DMatrix(X, y, weight=w, feature_names=FEAT)
     return xgb.train(P, dm, nround, xgb_model=init)
 
@@ -115,7 +115,7 @@ for k, p in oof.items():
     summ[k] = dict(AUC=round(roc_auc_score(yT1D, p), 4), AUPRC=round(average_precision_score(yT1D, p), 4),
                    AUC_GWS=round(roc_auc_score(d.T1D_P < 5e-8, p), 4))
 print(json.dumps(summ, indent=1))
-if imp_zs: print("\n零样本模型特征重要性 (gain):\n", pd.concat(imp_zs, axis=1).mean(1).sort_values(ascending=False).round(1).head(20).to_string())
+if imp_zs: print("\nZero-shot feature importance (gain):\n", pd.concat(imp_zs, axis=1).mean(1).sort_values(ascending=False).round(1).head(20).to_string())
 if imp_zs: pd.concat(imp_zs, axis=1).mean(1).sort_values(ascending=False).rename("gain").to_csv(f"{R}/results/model/importance_ZS{TAG}.tsv", sep="	")
 out.to_csv(f"{R}/work/model/xgb_multitask_oof{TAG}.tsv.gz", sep="\t", index=False)
 json.dump(summ, open(f"{R}/results/model/xgb_multitask_auc{TAG}.json", "w"), indent=1)

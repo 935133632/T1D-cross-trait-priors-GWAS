@@ -1,6 +1,6 @@
 #!/bin/bash
-## 性状选择：零样本 (ZS) XGBoost，6 折染色体分组，300 棵树
-## 1) 递增：基础 13 个 -> +JIA/GRAVES -> +血细胞；2) 从全集逐组剔除（leave-one-group-out）
+## Trait selection: zero-shot (ZS) XGBoost, 6 chromosome-group folds, 300 trees
+## 1) incremental: base 13 traits -> +JIA/GRAVES -> +blood-cell counts; 2) leave-one-group-out from the full set
 cd "$(dirname "$0")/../.."
 PY="python -I scripts/model/03_xgb_multitask.py"
 export MT_FOLDS=6 MT_SETTINGS=ZS MT_NROUND=300 PYTHONIOENCODING=utf-8

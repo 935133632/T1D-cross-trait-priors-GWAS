@@ -1,9 +1,9 @@
-"""多人种验证（PleioMambaGWAS / PleioPrior 项目）。
-独立复制集 R = 不在 McGrail 中的 6 个队列：MVP EUR/AFR/HIS（电子病历诊断）+ T1DGC AFR/HIS、BBJ ASN（临床诊断）。
-① 25 个预测新位点在 R 中的固定效应 IVW meta（等位基因对齐到 McGrail A1），并按人种、诊断类型分别给出
-③ 前瞻检验：McGrail 中仅提示性（5e-8 ≤ P < 1e-4）、远离已知位点的独立位点，先验分数能否预测其在 R 中复制
-   （同向且 R 的 P < 0.05），logistic 回归调整 McGrail |Z|
-② 联合分析：McGrail + R 的 IVW，25 个新位点是否达到 P < 5e-8
+"""Multi-ancestry replication of new loci.
+Independent replication set R = 6 cohorts not in McGrail: MVP EUR/AFR/HIS (EHR-defined) + T1DGC AFR/HIS and BBJ ASN (clinically ascertained).
+(1) fixed-effect IVW meta-analysis of the new loci in R (alleles aligned to the McGrail A1), also by ancestry and by case definition
+(3) prospective test: whether the prior predicts replication in R (same direction and P < 0.05) of independent sub-threshold McGrail loci
+   (5e-8 <= P < 1e-4, away from known loci), by logistic regression adjusted for McGrail |Z|
+(2) joint analysis: IVW of McGrail + R; whether new loci reach P < 5e-8
 """
 import numpy as np, pandas as pd, statsmodels.api as sm
 from scipy.stats import norm, binomtest
@@ -21,7 +21,7 @@ new = F[["locus", "A1", "A2", "nearest_gene", "tier", "final_tier"]].copy()
 new[["CHR", "POS38"]] = new.locus.str.split(":", expand=True).astype(int)
 new = new.merge(b, on=["CHR", "POS38", "A1", "A2"])
 
-# ③ 的候选：McGrail 提示性、远离已知（与新位点表同一已知定义）、500 kb 贪心 clump
+# Candidates for (3): sub-threshold in McGrail, away from known loci (same known-locus definition as the new-locus table), greedy 500 kb clumping
 lead = pd.read_csv(f"{R}/results/compare/EUR_GWAS.lead_loci.tsv", sep="\t"); lead = lead[~lead.MHC][["CHR", "POS"]]
 gc = pd.read_csv(f"{R}/work/model/gwascat_T1D_associations.tsv", sep="\t"); gc = gc[(gc.p < 5e-8) & gc["loc"].astype(str).str.contains(":")]
 gc[["CHR", "POS"]] = gc["loc"].str.split(":", expand=True); gc = gc[gc.CHR.str.fullmatch(r"\d+")].astype({"CHR": int, "POS": int})
@@ -36,9 +36,9 @@ s = s[far]; keep = []; kd = {}
 for i, (c, p) in enumerate(zip(s.CHR, s.POS38)):
     L = kd.setdefault(c, [])
     if all(abs(p - q) >= 5e5 for q in L): L.append(p); keep.append(i)
-cand = s.iloc[keep].copy(); print("③ 候选提示性独立位点:", len(cand), flush=True)
+cand = s.iloc[keep].copy(); print("(3) candidate independent sub-threshold loci:", len(cand), flush=True)
 
-# 先验分数（XGBoost 多任务 + FINDOR + AlphaGenome；最近 HM3 SNP）
+# Prior score of the chosen setting (nearest HapMap3 SNP)
 w = pd.read_csv(f"{R}/work/model/xgb_multitask_oof_agf.tsv.gz", sep="\t", usecols=["SNP", WCOL]).rename(columns={"SNP": "HM3_SNP", WCOL: "w_prior"})
 cand = cand.merge(w, on="HM3_SNP", how="left"); new = new.merge(w, on="HM3_SNP", how="left")
 
@@ -51,10 +51,10 @@ for coh in COH:
     x = x[x.CHR.isin([str(c) for c in range(1, 23)])]
     x["k"] = [key(c, p, a, b_) for c, p, a, b_ in zip(x.CHR, x.POS, x.A1, x.A2)]
     x = x[x.k.isin(NK) & (x.SE > 0)].drop_duplicates("k").set_index("k"); res[coh] = x
-    print(coh, "匹配:", len(x), flush=True)
+    print(coh, "matched:", len(x), flush=True)
 
 def ivw(df, cohorts):
-    """对 df（含 CHR POS38 A1 A2）在给定队列上做 IVW，效应对齐到 df 的 A1。"""
+    """IVW for df (with CHR POS38 A1 A2) over the given cohorts, effects aligned to the A1 of df."""
     num = np.zeros(len(df)); den = np.zeros(len(df)); n = np.zeros(len(df), int)
     ks = [key(c, p, a, b_) for c, p, a, b_ in zip(df.CHR, df.POS38, df.A1, df.A2)]
     for coh in cohorts:
@@ -74,7 +74,7 @@ for lab, cs in [("EHR", EHR), ("CLIN", CLIN)] + [(a, [c for c in COH if COH[c][0
     new[f"Z_{lab}"], _ = ivw(new, cs)
 same = np.sign(new.R_Z) == np.sign(new.T1D_Z)
 new["rep"] = np.select([same & (new.R_P < 0.05 / len(new)), same & (new.R_P < 0.05), same], ["Bonferroni", "nominal", "same_dir"], "opposite")
-# ---------- ② 联合（McGrail Z 与 R 的 Z 按信息量合并：近似用 Stouffer，权重 = sqrt(有效信息)） ----------
+# ---------- (2) joint analysis (McGrail and R combined by inverse-variance weights) ----------
 g = pd.read_csv(f"{R}/work/std/EUR_GWAS.tsv.gz", sep="\t", usecols=["CHR", "POS", "A1", "A2", "BETA", "SE"], dtype={"CHR": str})
 g = g[g.CHR.isin([str(c) for c in range(1, 23)])].astype({"CHR": int}).rename(columns={"POS": "POS38"})
 gg = new[["CHR", "POS38", "A1", "A2"]].merge(g, on=["CHR", "POS38", "A1", "A2"], how="left")
@@ -88,11 +88,11 @@ new["joint_Z"] = (wG * gg.BETA.to_numpy() + numR) / np.sqrt(wG + denR); new["joi
 cols = ["final_tier", "locus", "nearest_gene", "T1D_Z", "R_Z", "R_P", "R_ncoh", "Z_EHR", "Z_CLIN", "Z_EUR", "Z_AFR", "Z_HIS", "Z_ASN", "rep", "joint_P"]
 new = new.sort_values("R_P"); new[cols].to_csv(f"{R}/results/model/new_loci_multiancestry_{PLAB}.tsv", sep="\t", index=False)
 pd.set_option("display.width", 250); print(new[cols].round(3).to_string(index=False))
-print("\n① 同向:", int(same.sum()), "/", len(new), "| 二项 p =", round(binomtest(int(same.sum()), len(new), 0.5).pvalue, 4),
-      "| 复制分级:", new.rep.value_counts().to_dict(), "| 联合 P<5e-8:", int((new.joint_P < 5e-8).sum()))
+print("\n(1) same direction:", int(same.sum()), "/", len(new), "| binomial p =", round(binomtest(int(same.sum()), len(new), 0.5).pvalue, 4),
+      "| replication tiers:", new.rep.value_counts().to_dict(), "| joint P<5e-8:", int((new.joint_P < 5e-8).sum()))
 for lab in ["EHR", "CLIN", "AFR", "HIS", "ASN"]:
     z = new[f"Z_{lab}"]; ok = z.notna(); sd = (np.sign(z[ok]) == np.sign(new.T1D_Z[ok]))
-    print(f"   {lab}: 有数据 {int(ok.sum())} | 同向 {int(sd.sum())} | 二项 p {binomtest(int(sd.sum()), int(ok.sum()), 0.5).pvalue:.3f}")
+    print(f"   {lab}: with data {int(ok.sum())} | same direction {int(sd.sum())} | binomial p {binomtest(int(sd.sum()), int(ok.sum()), 0.5).pvalue:.3f}")
 # ---------- ③ ----------
 cand["R_Z"], cand["R_ncoh"] = ivw(cand, ALL); cand = cand[cand.R_ncoh > 0 & cand.w_prior.notna()]
 cand = cand[cand.w_prior.notna()]
@@ -100,6 +100,6 @@ cand["y"] = ((np.sign(cand.R_Z) == np.sign(cand.T1D_Z)) & (2 * norm.sf(np.abs(ca
 cand["lw"] = np.log(cand.w_prior); cand["lwz"] = (cand.lw - cand.lw.mean()) / cand.lw.std(); cand["az"] = np.abs(cand.T1D_Z)
 fit = sm.Logit(cand.y, sm.add_constant(cand[["lwz", "az"]])).fit(disp=0)
 cand["tert"] = pd.qcut(cand.lw.rank(method="first"), 3, labels=["low", "mid", "high"])
-print("\n③ 候选位点:", len(cand), "| 复制率按先验三分位:", cand.groupby("tert", observed=True).y.mean().round(3).to_dict())
-print(f"   先验每 1 SD 的复制 OR = {np.exp(fit.params.lwz):.2f} (p = {fit.pvalues.lwz:.2e})，已调整 McGrail |Z|；AUC(先验) = {roc_auc_score(cand.y, cand.lw):.3f}")
+print("\n(3) candidate loci:", len(cand), "| replication rate by prior tertile:", cand.groupby("tert", observed=True).y.mean().round(3).to_dict())
+print(f"   replication OR per 1 SD of prior = {np.exp(fit.params.lwz):.2f} (p = {fit.pvalues.lwz:.2e}), adjusted for McGrail |Z|; AUC(prior) = {roc_auc_score(cand.y, cand.lw):.3f}")
 cand.to_csv(f"{R}/results/model/prospective_check_{PLAB}.tsv", sep="\t", index=False)

@@ -1,4 +1,4 @@
-## AlphaGenome 试点：McGrail EUR 领头 SNP（去 MHC） vs 按 MAF + LD score 匹配的零分布 SNP（每个领头 3 个）
+## AlphaGenome pilot: McGrail EUR lead SNPs (MHC excluded) vs null SNPs matched on MAF + LD score (3 per lead)
 source("scripts/00_config.R")
 set.seed(2026)
 OUT <- file.path(ROOT, "work/alphagenome"); dir.create(OUT, showWarnings = FALSE)
@@ -13,13 +13,13 @@ t1 <- fread(file.path(ROOT, "work/ldsc/T1D_McGrail.txt"), select = c("SNP","P","
 hm <- merge(merge(h, ld, by = "SNP"), t1, by = "SNP")
 hm <- hm[!is.na(POS38) & !(CHR == 6 & BP > 25e6 & BP < 34e6)]
 
-## 领头 SNP 的 L2：取 hg38 上 50 kb 内最近的 HM3 SNP
+## L2 for lead SNPs: nearest HM3 SNP within 50 kb on hg38
 lead[, L2 := sapply(seq_len(.N), function(i) {
   x <- hm[CHR == lead$CHR[i] & abs(POS38 - lead$POS[i]) < 5e4]
   if (nrow(x)) x$L2[which.min(abs(x$POS38 - lead$POS[i]))] else NA_real_ })]
 lead <- lead[!is.na(L2)]
 
-## 零分布候选：T1D P > 0.5，离任一领头 > 1 Mb
+## Null candidates: T1D P > 0.5 and > 1 Mb from any lead
 far <- hm[P > 0.5]
 for (i in seq_len(nrow(lead))) far <- far[!(CHR == lead$CHR[i] & abs(POS38 - lead$POS[i]) < 1e6)]
 brk_l2 <- quantile(hm$L2, seq(0, 1, 0.1)); brk_l2[c(1, 11)] <- c(-Inf, Inf)

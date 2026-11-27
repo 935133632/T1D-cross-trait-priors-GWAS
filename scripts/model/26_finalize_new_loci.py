@@ -36,7 +36,7 @@ elif step == "mid":
     T = pd.read_csv(f"{M}/new_loci_T2D_contamination_{lab}.tsv", sep="\t")
     F = F.drop(columns=[c for c in ["beta_T2D", "P_T2D", "ratio", "verdict"] if c in F]).merge(
         T[["locus", "beta_T2D", "P_T2D", "ratio", "verdict"]], on="locus")
-    F["final_tier"] = F.tier + F.verdict.map(lambda v: "" if v in ("T2D 不显著", "T2D 中无此变异") else "(T2D 共享)")
+    F["final_tier"] = F.tier + F.verdict.map(lambda v: "" if v in ("No T2D association", "Variant absent from T2D GWAS") else "(shared with T2D)")
     F.to_csv(f"{M}/new_loci_final_{lab}.tsv", sep="\t", index=False)
     print(lab, "verdicts:", F.verdict.value_counts().to_dict())
 

@@ -1,6 +1,6 @@
-"""全 SNP 版位点统计（按 McGrail 2026 定义）：PLINK clump（1000G EUR hg38，r2 0.1，10 Mb）-> 500 kb 合并；
-已知 = McGrail GWS 领头 ±500 kb ∪ GWAS Catalog 全部 T1D P<5e-8 关联 ±500 kb；新位点在 MVP EUR 验证（含 Bonferroni）。
-用法: python -I 16_fullsnp_loci.py <label> ...   （读 work/model/fullsnp_v_<label>.tsv.gz；label=P 时用 T1D p 本身）
+"""Locus counts on the full variant set (McGrail 2026 definition): PLINK clumping (1000G EUR hg38, r2 0.1, 10 Mb) -> merging within 500 kb;
+known = McGrail GWS leads +-500 kb or any GWAS Catalog T1D association at P < 5e-8 +-500 kb; new loci checked in MVP EUR (including Bonferroni).
+Usage: python -I 16_fullsnp_loci.py <label> ...   (reads work/model/fullsnp_v_<label>.tsv.gz; label P uses the T1D P values themselves)
 """
 import sys, os, subprocess, json
 import numpy as np, pandas as pd
@@ -15,7 +15,7 @@ K = pd.concat([lead, gc[["CHR", "POS"]]])
 known = lambda c, p: bool((np.abs(K[K.CHR == c].POS - p) < 5e5).any())
 out = {}
 for lab in sys.argv[1:]:
-    src = lab if lab != "P" else next(l for l in sys.argv[1:] if l != "P")   # 只用 p：借任一先验文件里的 T1D p（P<1e-3 全部都在）
+    src = lab if lab != "P" else next(l for l in sys.argv[1:] if l != "P")   # P values only: take T1D P from any prior file (all P < 1e-3 variants are present)
     x = pd.read_csv(f"{R}/work/model/fullsnp_v_{src}.tsv.gz", sep="\t")
     if lab == "P": x["v"] = x.T1D_P.clip(lower=1e-20)
     s = x[(x.v < 5e-8)].copy()

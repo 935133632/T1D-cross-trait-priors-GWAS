@@ -1,6 +1,6 @@
-"""新位点条件分析（近似 COJO，单对条件）：新位点 lead 与 2 Mb 内所有已知 T1D lead（McGrail GWS 领头 + GWAS Catalog T1D P<5e-8）
-用 1000G EUR hg38 计算有符号 r（PLINK --r），条件 Z：z_c = (z_new − r·z_known) / sqrt(1 − r²)，取 r² 最大的已知 lead。
-用法: python -I -X utf8 21_conditional.py [label=AGF_MT]
+"""Conditional analysis of new loci (approximate COJO, one pair at a time): signed r (PLINK --r, 1000G EUR hg38) between each new lead and all known T1D leads within 2 Mb
+(McGrail GWS leads + GWAS Catalog T1D P < 5e-8); conditional Z: z_c = (z_new - r * z_known) / sqrt(1 - r^2), using the known lead with the largest r^2.
+Usage: python -I -X utf8 21_conditional.py [label=AGF_MT]
 """
 import sys, os, subprocess
 import numpy as np, pandas as pd
@@ -14,7 +14,7 @@ lead = pd.read_csv(f"{R}/results/compare/EUR_GWAS.lead_loci.tsv", sep="\t"); lea
 gc = pd.read_csv(f"{R}/work/model/gwascat_T1D_associations.tsv", sep="\t"); gc = gc[(gc.p < 5e-8) & gc["loc"].astype(str).str.contains(":")]
 gc[["CHR", "POS"]] = gc["loc"].str.split(":", expand=True); gc = gc[gc.CHR.str.fullmatch(r"\d+")].astype({"CHR": int, "POS": int})
 K = pd.concat([lead, gc[["CHR", "POS"]]]).drop_duplicates()
-K = K.merge(b.rename(columns={"POS38": "POS"}), on=["CHR", "POS"]).drop_duplicates(["CHR", "POS"])   # 已知 lead 在本数据中的变异
+K = K.merge(b.rename(columns={"POS38": "POS"}), on=["CHR", "POS"]).drop_duplicates(["CHR", "POS"])   # known leads present in these data
 bim = pd.read_csv(f"{REF}.bim", sep="\t", header=None, usecols=[1, 4], names=["ID", "B1"]).set_index("ID").B1
 out = []
 for _, r in A.iterrows():
@@ -30,7 +30,7 @@ for _, r in A.iterrows():
             ld = pd.read_csv(f"{W}/ld.ld", sep=r"\s+"); ld = ld[ld.SNP_B != r.variant]
             if len(ld):
                 ld = ld.merge(kn[["REF_ID", "A1", "T1D_Z", "POS"]], left_on="SNP_B", right_on="REF_ID")
-                s_new = 1 if bim[r.variant] == r.A1 else -1                      # r 的符号相对 bim 的 A1，对齐到本数据的 A1
+                s_new = 1 if bim[r.variant] == r.A1 else -1                      # sign of r is relative to the bim A1; align to the A1 of these data
                 ld["r_al"] = ld.R * s_new * np.where([bim[i] for i in ld.SNP_B] == ld.A1, 1, -1)
                 k = ld.loc[(ld.r_al ** 2).idxmax()]
                 zc = (r.T1D_Z - k.r_al * k.T1D_Z) / np.sqrt(max(1 - k.r_al ** 2, 1e-6))

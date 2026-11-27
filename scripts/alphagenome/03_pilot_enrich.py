@@ -1,4 +1,4 @@
-"""试点富集：领头 SNP vs 匹配零分布 SNP 的 AlphaGenome 效应（按组织类别 x 检测类型）。"""
+"""Pilot enrichment: AlphaGenome effects of lead SNPs vs matched null SNPs (by tissue group x assay)."""
 import glob, sys
 import numpy as np, pandas as pd
 from scipy.stats import mannwhitneyu, fisher_exact
@@ -15,7 +15,7 @@ is_pan = b.str.contains(r"pancrea|islet", case=False)
 md["cat"] = np.where(is_imm, "immune", np.where(is_pan, "pancreas", "other"))
 d = d.merge(md[["output_type", "name", "cat"]].rename(columns={"name": "track_name"}),
             on=["output_type", "track_name"], how="left")
-print("未匹配到元数据的行:", d["cat"].isna().mean().round(4))
+print("rows without track metadata:", d["cat"].isna().mean().round(4))
 d["cat"] = d["cat"].fillna("other")
 d["aq"] = d.quantile_score.abs()
 
@@ -38,10 +38,10 @@ pd.set_option("display.width", 200)
 print(r.round(4).to_string(index=False))
 r.to_csv("./results/alphagenome_pilot_enrichment.tsv", sep="\t", index=False)
 
-# 组织特异性：同一 SNP 免疫效应 − 其他组织效应
+# Tissue specificity: immune effect minus other-tissue effect for the same SNP
 w = s.pivot_table(index=["vid", "group", "output_type"], columns="cat", values="aq").reset_index()
 w["imm_minus_other"] = w.immune - w.other
-print("\n免疫特异性 (immune - other)，lead vs null:")
+print("\nImmune specificity (immune - other), lead vs null:")
 for ot, x in w.groupby("output_type"):
     L, N = x[x.group == "lead"].imm_minus_other.dropna(), x[x.group == "null"].imm_minus_other.dropna()
     print(f"{ot:13s} lead {L.mean():+.3f}  null {N.mean():+.3f}  p={mannwhitneyu(L, N).pvalue:.3g}")

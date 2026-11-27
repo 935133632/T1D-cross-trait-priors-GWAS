@@ -1,6 +1,6 @@
-## 通用：T1D (已 munge) vs 某辅助性状的 LDSC rg
-## 用法: Rscript 02_rg_trait.R <TRAIT> <prepared_file: SNP A1 A2 BETA SE P N> <population_prev>
-## 依赖 01_ldsc_rg.R 生成的 work/ldsc/T1D.sumstats.gz 与 w_hm3_noMHC.snplist
+## Generic: LDSC rg between T1D (already munged) and one auxiliary trait
+## Usage: Rscript 02_rg_trait.R <TRAIT> <prepared_file: SNP A1 A2 BETA SE P N> <population_prev>
+## Requires work/ldsc/T1D.sumstats.gz and w_hm3_noMHC.snplist from the data-preparation step
 args <- commandArgs(TRUE); source("scripts/00_config.R")
 suppressMessages(library(GenomicSEM))
 tr <- args[1]; f <- args[2]; prev <- as.numeric(args[3])

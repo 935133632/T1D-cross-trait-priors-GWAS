@@ -1,4 +1,4 @@
-## ===== 全局配置 =====
+## ===== Global configuration =====
 suppressMessages({library(data.table)})
 ROOT   <- "."
 STD    <- file.path(ROOT, "work/std")
@@ -7,7 +7,7 @@ RES    <- file.path(ROOT, "results")
 CHAIN  <- "resources/hg19ToHg38.over.chain"
 setDTthreads(8)
 
-## 队列信息（病例/对照来自 Excel 表）
+## Cohort table (case and control counts from the cohort spreadsheet)
 cohorts <- data.table(
   id       = c("EUR_GWAS","EUR_MVP","AFR_MVP","AFR_T1DGC","HIS_MVP","HIS_T1DGC","ASN_BBJ"),
   ancestry = c("EUR","EUR","AFR","AFR","HIS","HIS","ASN"),
@@ -21,13 +21,13 @@ cohorts <- data.table(
                "ASN/BBJ/hum0197.v3.BBJ.T1D.v1/GWASsummary_T1D_Japanese_SakaueKanai2020.auto.txt.gz"))
 cohorts[, neff := 4/(1/ncase + 1/nctrl)]
 
-## QC 阈值
+## QC thresholds
 MAF_MIN  <- 0.01
 INFO_MIN <- 0.3
-MAC_MIN  <- 20      # 2*N*MAF，主要约束小样本 T1DGC
+MAC_MIN  <- 20      # 2*N*MAF; mainly constrains the small T1DGC cohorts
 
-## ---------- IVW 固定效应 + DL 随机效应（向量化，宽表） ----------
-## dl: data.table 列表，每个含 ID CHR POS A1 A2 BETA SE EAF NEFF N
+## ---------- IVW fixed effects + DerSimonian-Laird random effects (vectorized, wide table) ----------
+## dl: list of data.tables, each with ID CHR POS A1 A2 BETA SE EAF NEFF N
 ivw_meta <- function(dl, labels) {
   k <- length(dl)
   for (i in seq_len(k)) {
@@ -48,7 +48,7 @@ ivw_meta <- function(dl, labels) {
   Q   <- rowSums(W * (Bz - beta)^2); df <- nk - 1
   Qp  <- ifelse(df > 0, pchisq(Q, df, lower.tail = FALSE), NA_real_)
   I2  <- ifelse(df > 0 & Q > 0, pmax(0, (Q - df)/Q), NA_real_)
-  ## DL 随机效应
+  ## DL random effects
   sw2 <- rowSums(W^2)
   tau2 <- ifelse(df > 0, pmax(0, (Q - df)/(sw - sw2/sw)), 0)
   Wr <- 1/(S^2 + tau2); Wr[is.na(Wr)] <- 0

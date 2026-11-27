@@ -1,8 +1,8 @@
-"""新位点的 T2D 误分类检查（T2DGGI EUR，Suzuki 2024 Nature；hg19；含 MVP——只用于判别，不进模型）。
-若 T1D 病例中混有比例 f 的 T2D，仅靠误分类产生的 T1D 效应 ≈ f·β_T2D（同向）。
-判断：ratio = β_T1D / β_T2D。同向且 |ratio| ≤ 0.2 → 误分类可解释（存疑）；
-      反向，或 |ratio| > 0.5，或 T2D 在 lead 处 P > 0.01 → 不能用误分类解释。
-坐标：用最近 HM3 SNP 的 hg19−hg38 偏移把 lead 换到 hg19，再按等位基因精确匹配。
+"""T2D misclassification check for new loci (T2DGGI EUR, Suzuki 2024 Nature; hg19; includes MVP, so used only for this check, never in the model).
+If a fraction f of T1D cases are misclassified T2D, the T1D effect produced by misclassification alone is about f * beta_T2D (same direction).
+Rule: ratio = beta_T1D / beta_T2D. Same direction and |ratio| <= 0.2 -> consistent with misclassification (questionable);
+      opposite direction, |ratio| > 0.5, or T2D P > 0.01 at the lead -> not explained by misclassification.
+Coordinates: leads are moved to hg19 with the hg19-hg38 offset of the nearest HapMap3 SNP, then matched exactly on alleles.
 """
 import sys, numpy as np, pandas as pd
 R = "."; lab = sys.argv[1] if len(sys.argv) > 1 else "AGF_ZS"
@@ -29,12 +29,12 @@ for _, r in F.iterrows():
         k = tt.iloc[0]; s = 1 if k.EA == r.A1 else -1
         bt2 = s * k.B2; row.update(beta_T2D=round(bt2, 4), P_T2D=k.P2, ratio=round(gg.BETA / bt2, 2))
         same = np.sign(bt2) == np.sign(gg.BETA)
-        row["verdict"] = ("T2D 不显著" if k.P2 > 0.01 else
-                          "误分类可解释" if same and abs(gg.BETA / bt2) <= 0.2 else
-                          "反向：非误分类" if not same else
-                          "T1D 效应远大于 T2D：非误分类" if abs(gg.BETA / bt2) > 0.5 else "部分可解释")
+        row["verdict"] = ("No T2D association" if k.P2 > 0.01 else
+                          "Consistent with misclassification" if same and abs(gg.BETA / bt2) <= 0.2 else
+                          "Opposite T2D effect: not misclassification" if not same else
+                          "T1D effect much larger than T2D: not misclassification" if abs(gg.BETA / bt2) > 0.5 else "Partly explained")
     else:
-        row["verdict"] = "T2D 中无此变异"
+        row["verdict"] = "Variant absent from T2D GWAS"
     out.append(row)
 O = pd.DataFrame(out); O.to_csv(f"{R}/results/model/new_loci_T2D_contamination_{lab}.tsv", sep="\t", index=False)
 pd.set_option("display.width", 200); print(O.sort_values("final_tier").to_string(index=False))

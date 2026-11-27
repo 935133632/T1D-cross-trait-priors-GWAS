@@ -1,7 +1,7 @@
-## 逐 SNP 特征矩阵（HM3，去 MHC）
-## 特征：各辅助性状对齐到 T1D A1 的 Z、±250kb 窗口内 max|Z|、MAF、LD score
-## 标签/检验：McGrail T1D 的 Z、P；验证：MVP EUR 的 Z、P（不作特征）
-## 不进特征：HYPO（含 MVP）、RA_Ha2020（Ishigaki 的子集）、T1D_Chiou（与 McGrail 重叠）
+## Per-SNP feature matrix (HapMap3, MHC excluded)
+## Features: auxiliary-trait Z aligned to the T1D A1 allele, max |Z| within +-250 kb, MAF, LD score
+## Labels/tests: McGrail T1D Z and P; validation: MVP EUR Z and P (never used as features)
+## Not used as features: HYPO (includes MVP), RA_Ha2020 (subset of Ishigaki), T1D_Chiou (overlaps McGrail)
 source("scripts/00_config.R")
 OUT <- file.path(ROOT, "work/model"); dir.create(OUT, showWarnings = FALSE)
 L <- file.path(ROOT, "work/ldsc")
@@ -31,7 +31,7 @@ for (tr in names(aux)) {
   cat(tr, "matched:", nrow(x), "\n")
 }
 
-## 窗口特征：100 kb 分箱取 max|Z|，再在 ±2 箱（约 ±250 kb）内取最大
+## Window features: max |Z| in 100 kb bins, then the maximum over +-2 bins (about +-250 kb)
 d[, bin := BP %/% 1e5]
 for (tr in names(aux)) {
   z <- paste0("Z_", tr); w <- paste0("W_", tr)
@@ -42,7 +42,7 @@ for (tr in names(aux)) {
   d[bb, (w) := i.m, on = .(CHR, bin)]
 }
 
-## MVP EUR（验证用），按 hg38 位置 + 等位基因匹配
+## MVP EUR (validation only), matched on hg38 position + alleles
 m <- fread(file.path(STD, "EUR_MVP.tsv.gz"), select = c("CHR","POS","A1","A2","BETA","SE","P"), tmpdir = TMP)
 m <- m[CHR %in% 1:22]; m[, CHR := as.integer(CHR)]
 m <- merge(d[, .(SNP, CHR, POS = POS38, TA1 = A1, TA2 = A2)], m, by = c("CHR","POS"))

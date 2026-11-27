@@ -1,16 +1,16 @@
-"""新位点质控与注释（XGBoost 多任务 + FINDOR + AlphaGenome 先验，全 SNP，按原文定义）。
-质控：EAF、逐 SNP 样本量占比（是否只有部分队列贡献）、INFO、区域支持（±250 kb 内 P<1e-5 的 SNP 数）
-注释：±250 kb 内基因（NCBI37，借最近 HM3 SNP 的 hg19 坐标）、各辅助性状在 ±250 kb 内的最大 |Z|、
-      AlphaGenome 免疫特异效应（±50 kb 内打过分的 SNP 的最大值）、MVP EUR 结果
-分级：A = MVP 同向且过 Bonferroni；B = MVP 同向 P<0.05；C = MVP 同向；D = MVP 反向 或 有质控问题
-用法: python -I -X utf8 20_annotate_new_loci.py [label=AGF_MT]
+"""QC and annotation of new loci (window-based loci of a given prior, full variant set).
+QC: EAF, per-SNP sample fraction (whether only some cohorts contribute), INFO, regional support (number of SNPs with P < 1e-5 within +-250 kb)
+Annotation: genes within +-250 kb (NCBI37, via the hg19 coordinate of the nearest HapMap3 SNP), max auxiliary |Z| within +-250 kb,
+      AlphaGenome immune-specific effect (maximum over scored SNPs within +-50 kb), MVP EUR results
+Tiers: A = MVP same direction and Bonferroni; B = MVP same direction P < 0.05; C = MVP same direction; D = MVP opposite or QC issue
+Usage: python -I -X utf8 20_annotate_new_loci.py [label=AGF_MT]
 """
 import sys
 import numpy as np, pandas as pd
 R = "."; lab = sys.argv[1] if len(sys.argv) > 1 else "AGF_MT"
 AUX = ["HT_2026", "HT_Sakaue", "RA", "SLE", "CEL", "VIT", "IBD", "PSO", "MS", "ACNE", "PSC", "SSC", "PBC", "JIA", "GRAVES"]
 L = pd.read_csv(f"{R}/results/model/loci_window_{lab}.tsv", sep="\t"); L = L[~L.known].copy()
-print("新位点:", len(L), flush=True)
+print("new loci:", len(L), flush=True)
 b = pd.read_csv(f"{R}/work/model/fullsnp_base.tsv.gz", sep="\t")
 g = pd.read_csv(f"{R}/work/std/EUR_GWAS.tsv.gz", sep="\t", usecols=["CHR", "POS", "A1", "A2", "N", "NEFF", "INFO"])
 g = g[g.CHR.astype(str).isin([str(c) for c in range(1, 23)])].astype({"CHR": int}).rename(columns={"POS": "POS38"})
@@ -56,4 +56,4 @@ A.to_csv(f"{R}/results/model/new_loci_annotated_{lab}.tsv", sep="\t", index=Fals
 pd.set_option("display.width", 250); pd.set_option("display.max_colwidth", 40)
 print(A[["tier", "locus", "EAF", "T1D_P", "v", "N_frac", "n_P1e5_250kb", "nearest_gene", "genes_250kb", "max_aux", "n_aux_Z4",
          "AG_RNA_imm_minus_other", "MVP_Z", "MVP_P", "QC_flag"]].to_string(index=False))
-print("\n分级:", A.tier.value_counts().to_dict())
+print("\ntiers:", A.tier.value_counts().to_dict())

@@ -1,7 +1,7 @@
-"""按 McGrail 2026 的位点定义重算：PLINK clump（r2<0.1，10 Mb）后，以每个独立信号为中心取 ±500 kb 窗口，
-窗口重叠的信号合并为一个位点（链式合并 = 相邻信号相距 < 1 Mb）。位点领头 = v 最小的信号。
-新位点（保守）：位点内任何信号都不在已知 T1D 位点（McGrail 领头 + GWAS Catalog T1D P<5e-8）±500 kb 内。
-用法: python -I -X utf8 25_loci_window.py <label> ...   （读 work/model/clump_full/<label>.clumped 与 fullsnp_v_<label>）
+"""Loci recounted with the McGrail 2026 definition: after PLINK clumping (r2 < 0.1, 10 Mb), each independent signal gets a +-500 kb window,
+and signals with overlapping windows are merged into one locus (chain merging = neighbouring signals < 1 Mb apart). Locus lead = signal with the smallest v.
+New locus (conservative): no signal of the locus lies within +-500 kb of a known T1D locus (McGrail leads + GWAS Catalog T1D P < 5e-8).
+Usage: python -I -X utf8 25_loci_window.py <label> ...   (reads work/model/clump_full/<label>.clumped and fullsnp_v_<label>)
 """
 import sys, json
 import numpy as np, pandas as pd
@@ -22,7 +22,7 @@ for lab in labels:
     s = s[s.v < 5e-8]
     loc_id = np.zeros(len(s), int); k = -1; prev = (None, -1e18)
     for i, (ch, p) in enumerate(zip(s.CHR, s.POS38)):
-        if ch != prev[0] or p - prev[1] >= 1e6: k += 1          # ±500 kb 窗口不重叠 → 新位点
+        if ch != prev[0] or p - prev[1] >= 1e6: k += 1          # +-500 kb windows do not overlap -> new locus
         loc_id[i] = k; prev = (ch, p)
     s["locus_id"] = loc_id
     s["near_known"] = [near_known(a, b) for a, b in zip(s.CHR, s.POS38)]

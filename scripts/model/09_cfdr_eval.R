@@ -1,7 +1,7 @@
-## 统一评估：任意先验 -> Flexible cFDR -> 新位点 -> MVP EUR 验证（与 07_cfdr.R 同一设置）
-## 用法: Rscript 09_cfdr_eval.R <label>=<oof 文件（work/model 下）>:<列名> [...]
-##   例: XGB_ST=xgb_multitask_oof_final_st.tsv.gz:w_ST  MLP=nn_oof_mlp.tsv.gz:w_mlp
-## 输出: results/model/cfdr_eval_summary.tsv（逐行追加/覆盖同名 label）与各 label 的新位点表
+## Common evaluation: any prior -> stabilized flexible cFDR -> new loci -> MVP EUR check
+## Usage: Rscript 09_cfdr_eval.R <label>=<out-of-fold file in work/model>:<column> [...]
+##   e.g. XGB_ST=xgb_multitask_oof_final_st.tsv.gz:w_ST  MLP=nn_oof_mlp.tsv.gz:w_mlp
+## Output: results/model/cfdr_eval_summary.tsv (one row per label, replaced on rerun) and a new-locus table per label
 args <- commandArgs(TRUE); source("scripts/00_config.R")
 suppressMessages(library(fcfdr)); set.seed(2026)
 M <- file.path(ROOT, "work/model"); O <- file.path(RES, "model")
@@ -9,7 +9,7 @@ d <- fread(file.path(M, "xgb_multitask_oof_final.tsv.gz"), select = c("SNP","CHR
 d <- d[is.finite(T1D_P) & T1D_P > 0][order(CHR, BP)]
 d[, P := pmax(T1D_P, 1e-20)]
 d[, blk := paste(CHR, BP %/% 2e5)]
-indep <- d[, .I[sample(.N, 1)], by = blk]$V1          # 与 07_cfdr.R 相同的种子与顺序 -> 相同独立集
+indep <- d[, .I[sample(.N, 1)], by = blk]$V1          # fixed seed and order -> the same quasi-independent set for every prior
 lead <- fread(file.path(RES, "compare/EUR_GWAS.lead_loci.tsv"))
 d[, known := T1D_P < 5e-8]
 for (i in seq_len(nrow(lead))) d[CHR == lead$CHR[i] & abs(POS38 - lead$POS[i]) < 1e6, known := TRUE]
@@ -37,21 +37,21 @@ for (a in args) {
   lab <- sub("=.*", "", a); f <- sub(":.*", "", sub("^[^=]*=", "", a)); col <- sub(".*:", "", a)
   w <- fread(file.path(M, f), select = c("SNP", col)); setnames(w, col, "w")
   x <- merge(d, w, by = "SNP", all.x = TRUE, sort = FALSE)[order(CHR, BP)]
-  cat(lab, "| 先验缺失的 SNP（用中位数填补=中性）:", x[is.na(w), .N], "\n")
+  cat(lab, "| SNPs without a prior (filled with the median = neutral):", x[is.na(w), .N], "\n")
   x[is.na(w), w := median(x$w, na.rm = TRUE)]
   stopifnot(nrow(x) == nrow(d))
-  ## 稳定化 1：q 秩正态后截断到 ±QCLIP（默认 2.576，即上下各 0.5%），避免极端尾部 SNP 太少导致 KDE 外推失效
+  ## Stabilization 1: rank-normal q clipped at +-QCLIP (default 2.576, i.e. 0.5% in each tail) so too few extreme-tail SNPs do not break the KDE extrapolation
   q <- pmin(pmax(rn(x$w), -QCLIP), QCLIP); ok <- is.finite(q)
   res <- flexible_cfdr(p = x$P[ok], q = q[ok], indep_index = which(which(ok) %in% indep), plot = FALSE)
   x[, v := NA_real_]; x[which(ok), v := res[[1]]$v]
   x[, v_raw := v]
-  ## 稳定化 2：单调性——同一 q 分箱（100 个分位箱）内，p 越大 v 不能越小（按 p 升序取累计最大）
+  ## Stabilization 2: monotonicity; within each q bin (100 quantile bins), v must not decrease as p increases (cumulative maximum in ascending p)
   if (MONO) { x[, qbin := cut(rank(q, ties.method = "first"), 100, labels = FALSE)]
               setorder(x, qbin, P); x[, v := cummax(v), by = qbin]; setorder(x, CHR, BP); x[, qbin := NULL] }
   n_art <- x[v_raw < 5e-8 & T1D_P > 1e-4, .N]; n_art2 <- x[v < 5e-8 & T1D_P > 1e-4, .N]
-  cat(lab, "| 伪影 (v<5e-8 且 p>1e-4)：修正前", n_art, "修正后", n_art2, "\n")
+  cat(lab, "| artefacts (v<5e-8 and p>1e-4): before", n_art, "after", n_art2, "\n")
   x[, BH_v := p.adjust(v, "BH")]
-  d[x, on = "SNP", (paste0("v_", lab)) := i.v]            # 保存逐 SNP v 值，供 10_new_loci.py 按原文定义 clump
+  d[x, on = "SNP", (paste0("v_", lab)) := i.v]            # keep per-SNP v for locus calling
   gws <- clump(x[v < 5e-8], "v"); fdr <- clump(x[BH_v < 0.05], "v")
   new_fdr <- fdr[known == FALSE & BH_p >= 0.05]
   fwrite(new_fdr, file.path(O, paste0("cfdr_new_loci_FDR05_", lab, ".tsv")), sep = "\t")

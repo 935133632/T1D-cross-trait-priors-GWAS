@@ -1,6 +1,6 @@
-"""XGBoost 基线：辅助性状 -> T1D 先验；留染色体交叉验证；加权 p 发现新位点；MVP EUR 验证。
-加权 p (Genovese, Roeder & Wasserman 2006)：p_w = p / w，w 均值为 1，FWER 仍受控；
-w 只用其他染色体训练的模型给出（out-of-fold），不使用本染色体的 T1D 信息。
+"""XGBoost baseline: auxiliary traits -> T1D prior; leave-one-chromosome-out; weighted P for new loci; MVP EUR validation.
+Weighted P (Genovese, Roeder & Wasserman 2006): p_w = p / w with mean(w) = 1, so the FWER stays controlled;
+w comes only from models trained on other chromosomes (out of fold) and never uses T1D data from the same chromosome.
 """
 import sys, json
 import numpy as np, pandas as pd, xgboost as xgb
@@ -12,11 +12,11 @@ d = pd.read_csv(f"{R}/work/model/features_hm3.tsv.gz", sep="\t")
 TR = ["HT_2026", "HT_Sakaue", "RA", "SLE", "CEL", "VIT", "IBD", "PSO", "MS", "ACNE"]
 for t in TR: d[f"A_{t}"] = d[f"Z_{t}"].abs()
 d["y"] = (d.T1D_P < 1e-4).astype(int)
-print("SNPs", len(d), "| 正例 (T1D P<1e-4):", d.y.sum(), "| GWS:", (d.T1D_P < 5e-8).sum())
+print("SNPs", len(d), "| positives (T1D P<1e-4):", d.y.sum(), "| GWS:", (d.T1D_P < 5e-8).sum())
 
 SETS = {
     "full":      [f"A_{t}" for t in TR] + [f"W_{t}" for t in TR] + ["MAF", "L2"],
-    "acne_only": ["A_ACNE", "W_ACNE", "MAF", "L2"],      # 阴性对照
+    "acne_only": ["A_ACNE", "W_ACNE", "MAF", "L2"],      # negative control
     "maf_l2":    ["MAF", "L2"],
 }
 P = dict(n_estimators=400, max_depth=4, learning_rate=0.05, subsample=0.8, colsample_bytree=0.8,
@@ -32,7 +32,7 @@ def loco(cols):
         imp.append(pd.Series(m.get_booster().get_score(importance_type="gain")))
     return oof, pd.concat(imp, axis=1).mean(axis=1).sort_values(ascending=False)
 
-# 原 McGrail GWS 位点（含非 HM3 领头），±1 Mb 视为已知
+# McGrail GWS loci (including non-HapMap3 leads); +-1 Mb counts as known
 lead = pd.read_csv(f"{R}/results/compare/EUR_GWAS.lead_loci.tsv", sep="\t")
 known = d.T1D_P < 5e-8
 for c, p in zip(lead.CHR, lead.POS):
@@ -49,7 +49,7 @@ def rep(x):
     x = x[x.MVP_Z.notna()]
     if len(x) == 0: return dict(n=0)
     same = np.sign(x.MVP_Z) == np.sign(x.T1D_Z)
-    p1 = same & (x.MVP_P < 0.05)          # 同向且 P<0.05（单侧期望 0.025）
+    p1 = same & (x.MVP_P < 0.05)          # same direction and P < 0.05 (one-sided expectation 0.025)
     return dict(n=len(x), sign_concord=round(same.mean(), 3), p_sign=binomtest(same.sum(), len(x), 0.5).pvalue,
                 rep_p05=round(p1.mean(), 3), p_rep=binomtest(p1.sum(), len(x), 0.025).pvalue)
 
@@ -65,9 +65,9 @@ for name, cols in SETS.items():
                      AUC_GWS=round(roc_auc_score(d.T1D_P < 5e-8, oof), 4), base_rate=round(d.y.mean(), 5),
                      w_max=round(w.max(), 1), new_loci=len(newc), lost_HM3_loci=len(lost), MVP_new=rep(newc))
     if name == "full":
-        print("\n特征重要性 (gain):\n", imp.round(1).head(22).to_string())
+        print("\nFeature importance (gain):\n", imp.round(1).head(22).to_string())
         newc.assign(w=w[newc.index]).to_csv(f"{R}/results/model/xgb_new_loci.tsv", sep="\t", index=False)
-        # 对照：未被加权推过阈值的 "差一点" 位点 (5e-8 <= P < 1e-5)
+        # Control: near-miss loci not pushed over the threshold by the weights (5e-8 <= P < 1e-5)
         near = d[(d.T1D_P >= 5e-8) & (d.T1D_P < 1e-5) & ~known & (pw >= 5e-8)]
         res[name]["MVP_nearmiss_control"] = rep(clump(near, "T1D_P"))
         res[name]["MVP_known_loci"] = rep(clump(d[d.T1D_P < 5e-8], "T1D_P"))
